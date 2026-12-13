@@ -5,15 +5,16 @@ Run:  python3 build_characters.py            (full quality renders)
       python3 build_characters.py --no-render
 
 Outputs (next to this file):
-  glb/<slug>.glb             one file per character, origin at the feet, facing -Y (glTF: +Z forward)
-  characters.blend           everything, arranged on game-show bleachers
+  glb/<slug>.glb             rigged + skinned, T-pose, Mixamo bone names plus Pupil_L/R eye bones
+  fbx/<slug>.fbx             Mixamo upload: one mesh, standard Mixamo skeleton, embedded palette texture
+  characters.blend           everything, posed on game-show bleachers
   renders/lineup.png         all 15 together
   renders/<slug>.png         3/4 portrait of each character
   renders/contact_sheet.png  labelled grid of the portraits
 
-Every character is a hierarchy under "<Name>_Root". Animation-friendly parts use
-consistent suffixes: Body, Eye_L/R, Pupil_L/R, Lid_L/R, Brow_L/R, Mouth, Tongue,
-Arm_L/R, Hand_L/R, Leg_L/R, Shoe_L/R, Hat.  L = character's left (+X).
+Characters are modelled in T-pose from named parts (Body, Eye_L, Arm_R, Shoe_L, Hat...).
+Each part is weighted to a bone by its name, then everything is joined into one skinned
+mesh per character. L = character's left (+X). Characters face -Y.
 """
 import bpy, bmesh, math, os, sys
 from math import radians, degrees, sin, cos, atan2
@@ -28,6 +29,7 @@ os.makedirs(GLB_DIR, exist_ok=True)
 os.makedirs(REN_DIR, exist_ok=True)
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
+META = {}  # rig landmarks recorded while the current character is built
 scene = bpy.context.scene
 
 # ---------------------------------------------------------------- materials
@@ -107,6 +109,11 @@ def prim(kind, name, loc, scale=(1, 1, 1), m=None, parent=None, rot=(0, 0, 0),
                                          minor_segments=kw.get("mn", 10), location=loc, rotation=r)
     o = bpy.context.active_object
     o.name = name; o.data.name = name
+    if kw.get("loops"):  # extra edge loops along a cylinder so elbows/knees can bend
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        edges = [e for e in bm.edges if abs(e.verts[0].co.z - e.verts[1].co.z) > 1e-6]
+        bmesh.ops.subdivide_edges(bm, edges=edges, cuts=kw["loops"], use_grid_fill=False)
+        bm.to_mesh(o.data); bm.free()
     if cut:
         cut_mesh(o, *cut)
     if mesh_fn:
@@ -255,20 +262,22 @@ def blush(R, ch, S, z, x, r=0.05):
         conform(b, S)
 
 def arms(R, ch, shoulder, length, r, m, angle=(50, 50), hand_m=None, hand_r=None):
-    """angle = degrees below horizontal for (L, R); negative raises the arm."""
-    for (side, sx), ang in zip((("L", 1), ("R", -1)), angle):
-        a = radians(ang)
-        d = Vector((sx * cos(a), 0, -sin(a)))
+    """Arms are built straight out (T-pose). angle = degrees below horizontal for (L, R)
+    used only as the display pose for renders; negative raises the arm."""
+    META.update(shoulder=shoulder, arm_len=length, hand_r=hand_r or r * 2.2, pose_arm=angle)
+    for side, sx in (("L", 1), ("R", -1)):
+        d = Vector((sx, 0, 0))
         sh = Vector((sx * shoulder[0], shoulder[1], shoulder[2]))
         prim("cyl", f"{ch}_Arm_{side}", tuple(sh + d * length / 2), (r, r, length / 2), m, R,
-             rot=(0, degrees(atan2(d.x, d.z)), 0), seg=16)
+             rot=(0, degrees(atan2(d.x, d.z)), 0), seg=16, loops=10)
         prim("sphere", f"{ch}_Hand_{side}", tuple(sh + d * length), (hand_r or r * 2.2,) * 3, hand_m or GLOVE, R, seg=20)
 
 def legs(R, ch, x, top, r, m, shoe_m, shoe=(0.09, 0.14, 0.06), y=None):
+    META["legs"] = dict(x=x, top=top, shoe=shoe, y=-shoe[1] * 0.35 if y is None else y)
     for side, sx in (("L", 1), ("R", -1)):
         h = top - shoe[2]
         if h > 0.01 and m:
-            prim("cyl", f"{ch}_Leg_{side}", (sx * x, 0, shoe[2] + h / 2), (r, r, h / 2), m, R, seg=16)
+            prim("cyl", f"{ch}_Leg_{side}", (sx * x, 0, shoe[2] + h / 2), (r, r, h / 2), m, R, seg=16, loops=8)
         sy = -shoe[1] * 0.35 if y is None else y
         prim("sphere", f"{ch}_Shoe_{side}", (sx * x, sy, shoe[2]), shoe, shoe_m, R, seg=24)
 
@@ -334,8 +343,9 @@ def eggward(R, ch):
     prim("sphere", f"{ch}_Sweat", (0.3, -0.08, 0.92), (0.035, 0.035, 0.06), drop, R, seg=20, mesh_fn=teardrop)
     arms(R, ch, (0.29, 0, 0.55), 0.12, 0.03, shell, angle=(40, 40), hand_m=shell, hand_r=0.045)
     orange = mat("Chicken_Orange", "#F4A261", 0.5)
+    META["legs"] = dict(x=0.12, top=0.2, shoe=(0.02, 0.075, 0.02), y=-0.06)
     for side, sx in (("L", 1), ("R", -1)):
-        prim("cyl", f"{ch}_Leg_{side}", (sx * 0.12, 0, 0.11), (0.022, 0.022, 0.09), orange, R, seg=12)
+        prim("cyl", f"{ch}_Leg_{side}", (sx * 0.12, 0, 0.11), (0.022, 0.022, 0.09), orange, R, seg=12, loops=8)
         for i, a in enumerate((-28, 0, 28)):
             prim("sphere", f"{ch}_Toe_{side}{i}", (sx * 0.12 + sin(radians(a)) * 0.06, -cos(radians(a)) * 0.06, 0.018),
                  (0.02, 0.075, 0.017), orange, R, rot=(0, 0, -a), seg=12)
@@ -353,6 +363,7 @@ def conehead(R, ch):
     eyes(R, ch, S, 0.76, 0.085, 0.085, look_l=(-0.6, 0), look_r=(0.6, 0), brow=1)
     mouth(R, ch, S, 0.58, "open", w=0.09, h=0.055, teeth=True, tongue=False)
     arms(R, ch, (rr(0.62) - 0.02, 0, 0.62), 0.38, 0.022, BLACK, angle=(-45, 50), hand_r=0.06)
+    legs(R, ch, 0.15, 0.0, 0.0, None, mat("Sneaker_Black", "#2B2D42", 0.45), shoe=(0.08, 0.13, 0.055), y=-0.36)
 
 def boxley(R, ch):
     card = mat("Cardboard", "#C8A26B", 0.85)
@@ -385,12 +396,13 @@ def boxley(R, ch):
     prim("cyl", f"{ch}_Antenna", (0, 0.04, 1.36), (0.01, 0.01, 0.14), metal, R, seg=12)
     prim("sphere", f"{ch}_AntennaBall", (0, 0.04, 1.52), (0.04,) * 3, mat("Antenna_Red", "#FF3B30", 0.2, coat=1), R, seg=20)
     for side, sx in (("L", 1), ("R", -1)):
-        a = radians(75); d = Vector((sx * cos(a), 0, -sin(a)))
+        d = Vector((sx, 0, 0))
         sh = Vector((sx * 0.31, 0, 0.62))
         for k in range(5):
             prim("torus", f"{ch}_Rib_{side}{k}", tuple(sh + d * (0.04 + k * 0.07)), (1, 1, 1), metal, R,
                  rot=(0, degrees(atan2(d.x, d.z)), 0), R=0.05, r=0.014, maj=24, mn=8)
     arms(R, ch, (0.31, 0, 0.62), 0.36, 0.045, metal, angle=(75, 75), hand_m=mat("Mitt_Grey", "#6C757D", 0.6), hand_r=0.07)
+    META["head_z"] = 0.73
     legs(R, ch, 0.13, 0.24, 0.05, metal, mat("Sneaker_Blue", "#3A86FF", 0.45), shoe=(0.085, 0.13, 0.06))
 
 def gumbo(R, ch):
@@ -510,6 +522,7 @@ def croakley(R, ch):
         prim("sphere", f"{ch}_Thigh_{s}", (sx * 0.4, 0.08, 0.13), (0.17, 0.24, 0.12), green, R, seg=32)
         prim("sphere", f"{ch}_Foot_{s}", (sx * 0.44, -0.08, 0.025), (0.1, 0.14, 0.025), green, R, seg=24)
     arms(R, ch, (0.3, -0.22, 0.28), 0.18, 0.04, green, angle=(80, 80), hand_m=green, hand_r=0.065)
+    META["legs"] = dict(x=0.4, top=0.2, shoe=(0.1, 0.14, 0.025), y=-0.08)
 
 def spud(R, ch):
     brown = mat("Potato", "#B5835A", 0.85)
@@ -551,6 +564,7 @@ def wobbles(R, ch):
     eyes(R, ch, S, 0.52, 0.13, 0.1, look_l=(0, 0.5), look_r=(0, 0.5), pupil=0.6)
     mouth(R, ch, S, 0.28, "open", w=0.12, h=0.085)
     arms(R, ch, (0.33, 0, 0.38), 0.12, 0.045, jelly, angle=(30, 30), hand_m=jelly, hand_r=0.06)
+    legs(R, ch, 0.14, 0.0, 0.0, None, mat("Sneaker_Lime", "#B5E61D", 0.45), shoe=(0.08, 0.12, 0.05))
 
 def moolissa(R, ch):
     white = mat("Carton_White", "#FBFBF8", 0.5)
@@ -584,24 +598,23 @@ def spike(R, ch):
         v.co.x *= k; v.co.y *= k
     body = prim("cyl", f"{ch}_Body", (0, 0, 0.72), (0.19, 0.19, 0.36), green, R, seg=60, mesh_fn=ribs)
     prim("sphere", f"{ch}_Top", (0, 0, 1.08), (0.19,) * 3, green, R, seg=60, mesh_fn=ribs)
-    arm_parts = {"L": [], "R": []}
-    for side, sx, z0, up in (("L", 1, 0.66, 0.24), ("R", -1, 0.8, 0.2)):
-        a = arm_parts[side]
-        a.append(prim("cyl", f"{ch}_ArmH", (sx * 0.25, 0, z0), (0.08, 0.08, 0.11), green, R, rot=(0, 90, 0), seg=40, mesh_fn=ribs))
-        a.append(prim("sphere", f"{ch}_Elbow", (sx * 0.36, 0, z0), (0.08,) * 3, green, R, seg=40, mesh_fn=ribs))
-        a.append(prim("cyl", f"{ch}_ArmV", (sx * 0.36, 0, z0 + up / 2), (0.08, 0.08, up / 2), green, R, seg=40, mesh_fn=ribs))
-        a.append(prim("sphere", f"{ch}_ArmTip", (sx * 0.36, 0, z0 + up), (0.08,) * 3, green, R, seg=40, mesh_fn=ribs))
-        join(a, f"{ch}_Arm_{side}")
-    spikes = []
     pale = mat("Spines", "#FFF3B0", 0.5)
-    for i, (ang, z) in enumerate(((20, 0.55), (60, 0.9), (110, 0.5), (150, 0.75), (200, 0.6), (240, 1.0),
+    for side, sx in (("L", 1), ("R", -1)):
+        sh, ln = 0.15, 0.33
+        prim("cyl", f"{ch}_Arm_{side}", (sx * (sh + ln / 2), 0, 0.72), (0.08, 0.08, ln / 2), green, R, rot=(0, 90, 0),
+             seg=40, mesh_fn=ribs, loops=10)
+        prim("sphere", f"{ch}_Hand_{side}", (sx * (sh + ln), 0, 0.72), (0.08,) * 3, green, R, seg=40, mesh_fn=ribs)
+        for i, (dx, up) in enumerate(((0.08, 1), (0.22, -1), (0.3, 1))):
+            prim("cone", f"{ch}_ArmSpine_{side}{i}", (sx * (sh + dx), 0, 0.72 + up * 0.078), (0.012, 0.012, 0.035), pale, R,
+                 rot=(0 if up > 0 else 180, 0, 0), seg=8)
+    META.update(shoulder=(0.15, 0, 0.72), arm_len=0.33, hand_r=0.08, pose_arm=(0, 0), pose_fore=(-90, -90))
+    spikes = []
+    for i, (ang, z) in enumerate(((20, 0.55), (60, 0.9), (110, 0.5), (150, 0.6), (200, 0.6), (240, 1.0),
                                   (320, 0.52), (340, 0.95), (200, 0.95), (20, 1.0), (130, 1.05))):
         t = radians(ang)
         n = Vector((cos(t), sin(t), 0))
         spikes.append(prim("cone", f"{ch}_Spine", tuple(Vector((0, 0, z)) + n * 0.19), (0.012, 0.012, 0.035), pale, R,
                            rot=point_along(n), seg=8))
-    for sx, z in ((1, 0.84), (1, 0.72), (-1, 0.93), (-1, 0.8)):
-        spikes.append(prim("cone", f"{ch}_Spine", (sx * 0.44, 0, z), (0.012, 0.012, 0.035), pale, R, rot=(0, sx * 90, 0), seg=8))
     join(spikes, f"{ch}_Spines")
     flower = empty(f"{ch}_Hat", (0, 0, 1.27), parent=R)
     prim("sphere", f"{ch}_FlowerCenter", (0, 0, 0.01), (0.04,) * 3, mat("Flower_Yellow", "#FFD60A", 0.5), flower, seg=16)
@@ -622,22 +635,295 @@ CHARACTERS = [  # (display name, builder)
 ]
 slug = lambda n: n.lower().replace(" ", "_").replace("-", "")
 
+# ================================================================= RIGGING
+from mathutils import Quaternion
+FBX_DIR = os.path.join(HERE, "fbx")
+os.makedirs(FBX_DIR, exist_ok=True)
+MX = "mixamorig:"
+HEAD_PARTS = {"EyeBulb", "Head", "Flap", "Antenna", "AntennaBall"}  # rigid with the head bone
+# face decals ride on the body surface: each takes the body's skin weight at its own centre
+DECALS = {"Eye", "Lid", "Brow", "Lash", "Blush", "Mustache", "Curl", "Monocle", "Bandaid", "Sweat",
+          "Mouth", "Tongue", "Tooth"}
+EXTRA_BONES = ("Pupil_L", "Pupil_R")
+
+def skeleton(meta, top, extras):
+    """Mixamo-named humanoid skeleton from the landmarks recorded during the build."""
+    sx_, sy_, sz_ = meta["shoulder"]
+    lg = meta["legs"]
+    foot_z, shoe = lg["shoe"][2], lg["shoe"]
+    hip = max(lg["top"], foot_z + 0.08)
+    neck = sz_ + 0.02
+    head = meta.get("head_z", neck + 0.04)
+    sp = [hip + (neck - hip) * f for f in (0.25, 0.5, 0.75)]
+    V = lambda x, y, z: Vector((x, y, z))
+    b = {}
+    b["Hips"] = (V(0, 0, hip), V(0, 0, sp[0]), None)
+    b["Spine"] = (V(0, 0, sp[0]), V(0, 0, sp[1]), "Hips")
+    b["Spine1"] = (V(0, 0, sp[1]), V(0, 0, sp[2]), "Spine")
+    b["Spine2"] = (V(0, 0, sp[2]), V(0, 0, neck), "Spine1")
+    b["Neck"] = (V(0, 0, neck), V(0, 0, head), "Spine2")
+    b["Head"] = (V(0, 0, head), V(0, 0, top), "Neck")
+    b["HeadTop_End"] = (V(0, 0, top), V(0, 0, top + 0.06), "Head")
+    L, hr = meta["arm_len"], meta["hand_r"]
+    knee = (hip + foot_z) / 2
+    for side, s in (("Left", 1), ("Right", -1)):
+        sh = V(s * sx_, sy_, sz_)
+        b[f"{side}Shoulder"] = (V(s * min(0.06, sx_ * 0.4), sy_, sz_), sh, "Spine2")
+        b[f"{side}Arm"] = (sh, sh + V(s * L / 2, 0, 0), f"{side}Shoulder")
+        b[f"{side}ForeArm"] = (sh + V(s * L / 2, 0, 0), sh + V(s * L, 0, 0), f"{side}Arm")
+        b[f"{side}Hand"] = (sh + V(s * L, 0, 0), sh + V(s * (L + hr * 1.6), 0, 0), f"{side}ForeArm")
+        x, y = s * lg["x"], lg["y"]
+        b[f"{side}UpLeg"] = (V(x, 0, hip), V(x, 0, knee), "Hips")
+        b[f"{side}Leg"] = (V(x, 0, knee), V(x, 0, foot_z), f"{side}UpLeg")
+        b[f"{side}Foot"] = (V(x, 0, foot_z), V(x, y - shoe[1] * 0.4, foot_z * 0.5), f"{side}Leg")
+        b[f"{side}ToeBase"] = (V(x, y - shoe[1] * 0.4, foot_z * 0.5), V(x, y - shoe[1] * 0.9, foot_z * 0.5), f"{side}Foot")
+        b[f"{side}Toe_End"] = (V(x, y - shoe[1] * 0.9, foot_z * 0.5), V(x, y - shoe[1] * 1.2, foot_z * 0.5), f"{side}ToeBase")
+    bones = {MX + k: (h, t, MX + p if p else None) for k, (h, t, p) in b.items()}
+    for k, (pos, size) in extras.items():  # face bones, not part of the Mixamo skeleton
+        bones[k] = (pos, pos + Vector((0, -max(size, 0.03), 0)), MX + "Head")
+    return bones, dict(hip=hip, neck=neck, head=head, sp=sp, knee=knee, foot=foot_z)
+
+def part_weights(o, ch, meta, lm, has_pupils):
+    """Per-vertex {bone: weight} for one part, decided by the part's name."""
+    n = o.name[len(ch) + 1:].split(".")[0]
+    tok = n.split("_")
+    kind = tok[0]
+    side = tok[1][0] if len(tok) > 1 and tok[1][:1] in ("L", "R") else None
+    S = "Left" if side == "L" else "Right"
+    in_hat = any(p.name.endswith("_Hat") for p in iter_parents(o))
+    mw = o.matrix_world
+    sx_, _, _ = meta["shoulder"]
+    L = meta["arm_len"]
+    chain = [(lm["hip"], "Hips"), (lm["sp"][0], "Spine"), (lm["sp"][1], "Spine1"), (lm["sp"][2], "Spine2"),
+             (lm["neck"], "Neck"), (lm["anchor"], "Head")]
+    clamp = lambda v: max(0.0, min(1.0, v))
+    decal = kind in DECALS or (kind in ("Pupil", "Glint") and not has_pupils)
+    if decal:
+        center = sum((mw @ v.co for v in o.data.vertices), Vector()) / len(o.data.vertices)
+    out = []
+    for v in o.data.vertices:
+        w = mw @ v.co
+        if decal:
+            w = center
+        if in_hat or kind in HEAD_PARTS:
+            g = {MX + "Head": 1.0}
+        elif kind in ("Pupil", "Glint"):
+            g = {f"Pupil_{side}": 1.0}
+        elif kind in ("Arm", "Rib", "ArmSpine") and side:
+            t = (abs(w.x) - sx_) / L
+            u = clamp((0.6 - t) / 0.2)
+            g = {MX + f"{S}Arm": u, MX + f"{S}ForeArm": 1 - u}
+        elif kind == "Hand" and side:
+            g = {MX + f"{S}Hand": 1.0}
+        elif kind == "Leg" and side:
+            t = (lm["hip"] - w.z) / max(0.01, lm["hip"] - lm["foot"])
+            u = clamp((0.6 - t) / 0.2)
+            g = {MX + f"{S}UpLeg": u, MX + f"{S}Leg": 1 - u}
+        elif kind == "Thigh" and side:
+            g = {MX + f"{S}UpLeg": 1.0}
+        elif kind in ("Shoe", "Toe", "Foot") and side:
+            g = {MX + f"{S}Foot": 1.0}
+        else:  # torso: blend up the spine chain by height
+            z = w.z
+            if z <= chain[0][0]:
+                g = {MX + "Hips": 1.0}
+            elif z >= chain[-1][0]:
+                g = {MX + "Head": 1.0}
+            else:
+                for (z0, b0), (z1, b1) in zip(chain, chain[1:]):
+                    if z0 <= z < z1:
+                        t = (z - z0) / max(1e-6, z1 - z0)
+                        g = {MX + b0: 1 - t, MX + b1: t}
+                        break
+        out.append(g)
+    return out
+
+def iter_parents(o):
+    p = o.parent
+    while p:
+        yield p
+        p = p.parent
+
+def build_armature(name, bones):
+    data = bpy.data.armatures.new(name)
+    arm = bpy.data.objects.new(name, data)
+    bpy.context.collection.objects.link(arm)
+    select_only(arm)
+    bpy.ops.object.mode_set(mode="EDIT")
+    eb = {}
+    for bn, (h, t, p) in bones.items():
+        e = data.edit_bones.new(bn)
+        e.head, e.tail, e.roll = h, t, 0.0
+        if p:
+            e.parent = eb[p]
+        eb[bn] = e
+    bpy.ops.object.mode_set(mode="OBJECT")
+    data.display_type = "STICK"
+    arm.show_in_front = True
+    return arm
+
+def to_srgb(c):
+    return c * 12.92 if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+
+def palette_copy(mesh, arm, slug_):
+    """Duplicate for Mixamo: one palette-textured material, face bones folded into Head."""
+    m2 = mesh.copy(); m2.data = mesh.data.copy(); m2.name = mesh.name + "_Mixamo"
+    bpy.context.collection.objects.link(m2)
+    mats = list(m2.data.materials)
+    n, B = len(mats), 8
+    img = bpy.data.images.new(f"{slug_}_palette", B * n, B, alpha=False)
+    px = [0.0] * (B * n * B * 4)
+    for i, m in enumerate(mats):
+        c = m.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value
+        rgb = [to_srgb(c[k]) for k in range(3)]
+        for yy in range(B):
+            for xx in range(B):
+                j = ((yy * B * n) + i * B + xx) * 4
+                px[j:j + 4] = rgb + [1.0]
+    img.pixels = px
+    img.filepath_raw = os.path.join(FBX_DIR, f"{slug_}_palette.png")
+    img.file_format = "PNG"
+    img.save()
+    while m2.data.uv_layers:
+        m2.data.uv_layers.remove(m2.data.uv_layers[0])
+    uv = m2.data.uv_layers.new(name="UVMap")
+    for poly in m2.data.polygons:
+        u = (poly.material_index * B + B / 2) / (B * n)
+        for li in poly.loop_indices:
+            uv.data[li].uv = (u, 0.5)
+    pm = bpy.data.materials.new(f"{slug_}_Palette")
+    try:
+        pm.use_nodes = True
+    except Exception:
+        pass
+    nt = pm.node_tree
+    tex = nt.nodes.new("ShaderNodeTexImage"); tex.image = img; tex.interpolation = "Closest"
+    bsdf = nt.nodes["Principled BSDF"]; bsdf.inputs["Roughness"].default_value = 0.5
+    nt.links.new(tex.outputs["Color"], bsdf.inputs["Base Color"])
+    m2.data.materials.clear()
+    m2.data.materials.append(pm)
+    for poly in m2.data.polygons:
+        poly.material_index = 0
+    vg = m2.vertex_groups
+    head = vg[MX + "Head"]
+    for extra in EXTRA_BONES:
+        if extra in vg:
+            g = vg[extra]
+            idx = [v.index for v in m2.data.vertices if any(e.group == g.index for e in v.groups)]
+            if idx:
+                head.add(idx, 1.0, "ADD")
+            vg.remove(g)
+    a2 = arm.copy(); a2.data = arm.data.copy(); a2.name = arm.name.replace("_Rig", "")
+    bpy.context.collection.objects.link(a2)
+    select_only(a2)
+    bpy.ops.object.mode_set(mode="EDIT")
+    for extra in EXTRA_BONES:
+        if extra in a2.data.edit_bones:
+            a2.data.edit_bones.remove(a2.data.edit_bones[extra])
+    bpy.ops.object.mode_set(mode="OBJECT")
+    m2.parent = a2
+    m2.modifiers["Armature"].object = a2
+    return m2, a2
+
+def rig(R, ch, name):
+    meta = dict(META)
+    parts = [o for o in R.children_recursive if o.type == "MESH"]
+    for o in parts:
+        if o.modifiers:
+            select_only(o)
+            for mod in list(o.modifiers):
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+    bpy.context.view_layer.update()
+    for o in parts:  # add edge loops along height so every part bends as smoothly as its neighbours
+        mw = o.matrix_world
+        bm = bmesh.new(); bm.from_mesh(o.data)
+        by_cuts = {}
+        for e in bm.edges:
+            dz = abs((mw @ e.verts[0].co).z - (mw @ e.verts[1].co).z)
+            n = int(dz / 0.04)
+            if n >= 1:
+                by_cuts.setdefault(n, []).append(e)
+        for n, es in sorted(by_cuts.items()):
+            es = [e for e in es if e.is_valid]
+            if es:
+                bmesh.ops.subdivide_edges(bm, edges=es, cuts=n, use_grid_fill=True)
+        bm.to_mesh(o.data); bm.free()
+    top = max((o.matrix_world @ v.co).z for o in parts for v in o.data.vertices)
+    extras = {}
+    pupils = {o.name[len(ch) + 1:].split(".")[0]: o for o in parts if o.name[len(ch) + 1:].startswith("Pupil_")}
+    for k, o in pupils.items():
+        extras[k] = (o.matrix_world.translation.copy(), o.dimensions.x)
+    bones, lm = skeleton(meta, top, extras)
+    eye_objs = [o for o in parts if o.name[len(ch) + 1:].startswith("Eye_")]
+    eye_z = sum(o.matrix_world.translation.z for o in eye_objs) / len(eye_objs) if eye_objs else lm["head"]
+    lm["anchor"] = max(lm["head"], eye_z)  # Neck->Head blend spans neck..eye level, so twists stay smooth
+    for o in parts:
+        ws = part_weights(o, ch, meta, lm, bool(pupils))
+        groups = {}
+        for vi, g in enumerate(ws):
+            for bn, wt in g.items():
+                if wt > 1e-4:
+                    groups.setdefault(bn, []).append((vi, wt))
+        for bn, lst in groups.items():
+            vg = o.vertex_groups.new(name=bn)
+            for vi, wt in lst:
+                vg.add([vi], wt, "REPLACE")
+    empties = [R] + [o for o in R.children_recursive if o.type == "EMPTY"]
+    body = bpy.data.objects[f"{ch}_Body"]
+    mesh = join([body] + [o for o in parts if o is not body], ch)
+    mw = mesh.matrix_world.copy(); mesh.parent = None; mesh.matrix_world = mw
+    select_only(mesh)
+    bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+    for e in empties:
+        bpy.data.objects.remove(e)
+    arm = build_armature(f"{ch}_Rig", bones)
+    mesh.parent = arm
+    mesh.modifiers.new("Armature", "ARMATURE").object = arm
+    # ---- exports (rest pose)
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True); mesh.select_set(True)
+    bpy.ops.export_scene.gltf(filepath=os.path.join(GLB_DIR, slug(name) + ".glb"), export_format="GLB",
+                              use_selection=True, export_apply=False, export_skins=True)
+    m2, a2 = palette_copy(mesh, arm, slug(name))
+    bpy.ops.object.select_all(action="DESELECT")
+    a2.select_set(True); m2.select_set(True)
+    bpy.ops.export_scene.fbx(filepath=os.path.join(FBX_DIR, slug(name) + ".fbx"), use_selection=True,
+                             object_types={"ARMATURE", "MESH"}, add_leaf_bones=False, bake_anim=False,
+                             apply_scale_options="FBX_SCALE_ALL", path_mode="COPY", embed_textures=True,
+                             mesh_smooth_type="FACE", armature_nodetype="NULL")
+    for o in (m2, a2):
+        bpy.data.objects.remove(o)
+    print(f"rigged {name}: {len(mesh.data.vertices)} verts, {len(bones)} bones, extras={list(extras)}")
+    return arm, meta
+
+def rot_bone(arm, bn, axis, deg):
+    if bn not in arm.pose.bones:
+        return
+    M = arm.data.bones[bn].matrix_local.to_3x3()
+    q = Quaternion(axis, radians(deg)).to_matrix()
+    pb = arm.pose.bones[bn]
+    pb.rotation_mode = "QUATERNION"
+    pb.rotation_quaternion = (M.inverted() @ q @ M).to_quaternion()
+
+def pose(arm, meta, tilt):
+    for (side, s), a, f in zip((("Left", 1), ("Right", -1)), meta["pose_arm"], meta.get("pose_fore", (0, 0))):
+        rot_bone(arm, MX + f"{side}Arm", (0, 1, 0), s * a)
+        rot_bone(arm, MX + f"{side}ForeArm", (0, 1, 0), s * f)
+    rot_bone(arm, MX + "Head", (0, 1, 0), tilt)
+
 # ================================================================= BUILD + EXPORT
 roots = {}
-for name, fn in CHARACTERS:
+for i, (name, fn) in enumerate(CHARACTERS):
     ch = name.replace(" ", "").replace("-", "")
     col = bpy.data.collections.new(name)
     scene.collection.children.link(col)
     bpy.context.view_layer.active_layer_collection = bpy.context.view_layer.layer_collection.children[col.name]
+    META.clear()
     R = empty(f"{ch}_Root")
     fn(R, ch)
-    roots[name] = (R, col)
-    bpy.ops.object.select_all(action="DESELECT")
-    for o in [R] + list(R.children_recursive):
-        o.select_set(True)
-    bpy.ops.export_scene.gltf(filepath=os.path.join(GLB_DIR, slug(name) + ".glb"), export_format="GLB",
-                              use_selection=True, export_apply=True)
-    print("built", name, len(R.children_recursive), "parts")
+    arm, meta = rig(R, ch, name)
+    pose(arm, meta, tilt=(-7, 6, -5, 8, -6, 7)[i % 6])
+    roots[name] = (arm, col)
 
 # ================================================================= STAGE
 set_col = bpy.data.collections.new("Stage")
