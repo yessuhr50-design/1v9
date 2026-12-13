@@ -243,7 +243,7 @@ func screen_text() -> String:
 		"loading":
 			return "LOADING\n%s" % MODE_NAMES[chosen_mode]
 	var v := vote_counts()
-	return "VOTE!  1v1: %d   2v2: %d   FFA: %d\nREADY %d / %d" % [v["1v1"], v["2v2"], v["ffa"], ready_count(), players.size()]
+	return "1v1: %d    2v2: %d    FFA: %d\nREADY  %d / %d" % [v["1v1"], v["2v2"], v["ffa"], ready_count(), players.size()]
 
 static func _flat_dist(a: Vector3, b: Vector3) -> float:
 	return Vector2(a.x - b.x, a.z - b.z).length()
@@ -291,5 +291,20 @@ func _build_screen() -> void:
 	screen_label.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 	add_child(screen_label)
 	if hub.screen:
+		# dark lower-third band over the screen art, text on top
 		var a := hub.screen.global_transform * hub.screen.get_aabb()
-		screen_label.global_position = Vector3(a.get_center().x, a.position.y + 0.15, a.end.z + 0.03)
+		var band := MeshInstance3D.new()
+		var q := QuadMesh.new()
+		q.size = Vector2(a.size.x, a.size.y * 0.42)
+		band.mesh = q
+		var m := StandardMaterial3D.new()
+		m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		m.albedo_color = Color(0.08, 0.06, 0.16, 0.88)
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		band.material_override = m
+		add_child(band)
+		band.global_position = Vector3(a.get_center().x, a.position.y + q.size.y * 0.5, a.end.z + 0.02)
+		screen_label.font_size = 96
+		screen_label.pixel_size = 0.0045
+		screen_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		screen_label.global_position = band.global_position + Vector3(0, 0, 0.02)
